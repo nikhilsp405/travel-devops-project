@@ -50,14 +50,17 @@ pipeline {
 
                         echo "Preparing deployment of $IMAGE"
 
-                        # Remove any older backup container
+                        # Ensure the current application exists
+                        docker inspect travel-app >/dev/null
+
+                        # Remove an older backup, if present
                         docker rm -f "$PREVIOUS" 2>/dev/null || true
 
-                        # Preserve the currently running application
+                        # Preserve the currently running version
                         docker stop travel-app
                         docker rename travel-app "$PREVIOUS"
 
-                        # Deploy the new application version
+                        # Start the new version
                         if ! docker run -d \
                             --name travel-app \
                             --network travel-network \
@@ -67,7 +70,7 @@ pipeline {
                             -e SPRING_DATASOURCE_PASSWORD="$DB_PASSWORD" \
                             "$IMAGE"; then
 
-                            echo "New deployment failed. Rolling back."
+                            echo "Deployment failed. Restoring previous version."
 
                             docker rm -f travel-app 2>/dev/null || true
                             docker rename "$PREVIOUS" travel-app
@@ -76,7 +79,7 @@ pipeline {
                             exit 1
                         fi
 
-                        # Wait for application health
+                        # Health check: maximum 150 seconds
                         HEALTHY=0
 
                         for attempt in $(seq 1 30); do
@@ -89,7 +92,7 @@ pipeline {
                                 break
                             fi
 
-                            echo "Waiting for application health... attempt $attempt"
+                            echo "Waiting for application health: $attempt"
                             sleep 5
                         done
 
@@ -104,7 +107,7 @@ pipeline {
                         else
 
                             echo "Health check failed."
-                            echo "Rolling back to previous version."
+                            echo "Restoring previous version."
 
                             docker rm -f travel-app 2>/dev/null || true
                             docker rename "$PREVIOUS" travel-app
