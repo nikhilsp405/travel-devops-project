@@ -102,7 +102,7 @@ pipeline {
                             echo "Application is healthy."
                             echo "Deployment successful."
 
-                            docker rm "$PREVIOUS"
+                            echo "Previous version retained for rollback: $PREVIOUS"
 
                         else
 
