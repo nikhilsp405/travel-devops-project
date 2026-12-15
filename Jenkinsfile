@@ -45,7 +45,7 @@ pipeline {
                     sh '''
                         set -eu
 
-                        IMAGE="travel-app:rollback-fail"
+                        IMAGE="travel-app:v${BUILD_NUMBER}"
                         PREVIOUS="travel-app-previous"
 
                         echo "Starting deployment: $IMAGE"
