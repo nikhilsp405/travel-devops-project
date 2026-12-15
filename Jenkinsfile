@@ -48,19 +48,71 @@ pipeline {
                         IMAGE="travel-app:v${BUILD_NUMBER}"
                         PREVIOUS="travel-app-previous"
 
-                        echo "Preparing deployment of $IMAGE"
+                        echo "Starting deployment: $IMAGE"
 
-                        # Ensure the current application exists
-                        docker inspect travel-app >/dev/null
+                        # 1. Verify Docker network
+                        docker network inspect travel-network >/dev/null
 
-                        # Remove an older backup, if present
+                        # 2. Verify PostgreSQL is running
+                        if [ "$(docker inspect -f '{{.State.Running}}' travel-postgres)" != "true" ]; then
+                            echo "ERROR: PostgreSQL container is not running."
+                            exit 1
+                        fi
+
+                        # 3. Verify PostgreSQL network
+                        if [ "$(docker inspect -f '{{with index .NetworkSettings.Networks "travel-network"}}true{{else}}false{{end}}' travel-postgres)" != "true" ]; then
+                            echo "ERROR: PostgreSQL is not connected to travel-network."
+                            exit 1
+                        fi
+
+                        # 4. Check PostgreSQL readiness
+                        DB_READY=0
+
+                        for attempt in $(seq 1 30); do
+                            if docker exec travel-postgres pg_isready -q -U traveluser -d travel_db; then
+                                DB_READY=1
+                                break
+                            fi
+
+                            echo "Waiting for PostgreSQL: $attempt"
+                            sleep 5
+                        done
+
+                        if [ "$DB_READY" -ne 1 ]; then
+                            echo "ERROR: PostgreSQL is not ready."
+                            exit 1
+                        fi
+
+                        echo "PostgreSQL is ready."
+
+                        # 5. Verify current application
+                        if [ "$(docker inspect -f '{{.State.Running}}' travel-app)" != "true" ]; then
+                            echo "ERROR: Current application is not running."
+                            exit 1
+                        fi
+
+                        # 6. Rollback function
+                        rollback() {
+                            echo "Restoring previous application..."
+
+                            docker rm -f travel-app 2>/dev/null || true
+
+                            docker network connect travel-network "$PREVIOUS" 2>/dev/null || true
+
+                            docker rename "$PREVIOUS" travel-app
+                            docker start travel-app
+
+                            echo "Previous application restored."
+                        }
+
+                        # 7. Remove older backup
                         docker rm -f "$PREVIOUS" 2>/dev/null || true
 
-                        # Preserve the currently running version
+                        # 8. Preserve current application
                         docker stop travel-app
                         docker rename travel-app "$PREVIOUS"
 
-                        # Start the new version
+                        # 9. Deploy new version
                         if ! docker run -d \
                             --name travel-app \
                             --network travel-network \
@@ -70,22 +122,16 @@ pipeline {
                             -e SPRING_DATASOURCE_PASSWORD="$DB_PASSWORD" \
                             "$IMAGE"; then
 
-                            echo "Deployment failed. Restoring previous version."
-
-                            docker rm -f travel-app 2>/dev/null || true
-                            docker rename "$PREVIOUS" travel-app
-                            docker start travel-app
-
+                            echo "ERROR: New container failed to start."
+                            rollback
                             exit 1
                         fi
 
-                        # Health check: maximum 150 seconds
+                        # 10. Application health check
                         HEALTHY=0
 
                         for attempt in $(seq 1 30); do
-
-                            if curl -fsS \
-                                http://localhost:8080/actuator/health \
+                            if curl -fsS http://localhost:8080/actuator/health \
                                 | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'; then
 
                                 HEALTHY=1
@@ -96,23 +142,14 @@ pipeline {
                             sleep 5
                         done
 
-                        # Deployment result
+                        # 11. Deployment result
                         if [ "$HEALTHY" -eq 1 ]; then
-
                             echo "Application is healthy."
                             echo "Deployment successful."
-
-                            echo "Previous version retained for rollback: $PREVIOUS"
-
+                            echo "Previous version retained: $PREVIOUS"
                         else
-
-                            echo "Health check failed."
-                            echo "Restoring previous version."
-
-                            docker rm -f travel-app 2>/dev/null || true
-                            docker rename "$PREVIOUS" travel-app
-                            docker start travel-app
-
+                            echo "ERROR: Health check failed."
+                            rollback
                             exit 1
                         fi
                     '''
